@@ -4,32 +4,37 @@
 <meta charset="UTF-8">
 <title>MAXXED Search Engine Builder</title>
 <style>
-body { font-family: Arial; background:#f7f7f7; padding:30px; }
-input, select { margin:5px 0; padding:8px; width:100%; }
-button { margin-top:15px; padding:10px; width:100%; cursor:pointer; }
-label { display:block; margin-top:10px; }
+body { font-family: Arial, sans-serif; background:#f7f7f7; padding:30px; }
+input, select { margin:5px 0; padding:10px; width:100%; border: 1px solid #ccc; box-sizing: border-box; }
+button { margin-top:15px; padding:12px; width:100%; cursor:pointer; background-color: #007bff; color: white; border: none; border-radius: 4px; font-weight: bold; transition: background-color 0.3s; }
+button:hover { background-color: #0056b3; }
+label { display:block; margin-top:15px; font-weight: bold; color: #333; }
+#builderForm { max-width: 400px; margin: 0 auto; background: white; padding: 25px; border-radius: 8px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+h1 { text-align: center; color: #333; }
+/* Added a visual change for the color input to show the selected color */
+#themeColor { padding: 5px; height: 40px; }
 </style>
 </head>
 <body>
 <h1>MAXXED Search Engine Builder</h1>
 <form id="builderForm">
-<label>Name of Search Engine:</label>
+<label for="engineName">Name of Search Engine:</label>
 <input type="text" id="engineName" required>
 
-<label>Search Bar Shape:</label>
+<label for="searchShape">Search Bar Shape:</label>
 <select id="searchShape">
-<option value="rectangle">Rectangle</option>
-<option value="rounded">Rounded</option>
-<option value="oval">Oval</option>
+<option value="rectangle">Rectangle (0px)</option>
+<option value="rounded">Rounded (10px)</option>
+<option value="oval">Oval (50px)</option>
 </select>
 
-<label>Main Theme Color:</label>
-<input type="text" id="themeColor" value="#ffffff">
+<label for="themeColor">Main Theme Color:</label>
+<input type="color" id="themeColor" value="#007bff">
 
-<label>Font Family:</label>
-<input type="text" id="fontFamily" value="Arial">
+<label for="fontFamily">Font Family (e.g., Arial, 'Times New Roman', sans-serif):</label>
+<input type="text" id="fontFamily" value="sans-serif">
 
-<label>Upload Logo:</label>
+<label for="logoFile">Upload Logo:</label>
 <input type="file" id="logoFile" accept="image/*">
 
 <button type="submit">Generate MAXXED Search Engine ZIP</button>
@@ -41,10 +46,10 @@ label { display:block; margin-top:10px; }
 document.getElementById('builderForm').addEventListener('submit', async function(e){
     e.preventDefault();
 
-    const name = document.getElementById('engineName').value.trim();
+    const name = document.getElementById('engineName').value.trim() || 'My_Search_Engine'; // Fallback name
     const shape = document.getElementById('searchShape').value;
     const color = document.getElementById('themeColor').value;
-    const font = document.getElementById('fontFamily').value;
+    const font = document.getElementById('fontFamily').value.trim() || 'sans-serif'; // Fallback font
     const logoFile = document.getElementById('logoFile').files[0];
 
     const zip = new JSZip();
@@ -55,68 +60,112 @@ document.getElementById('builderForm').addEventListener('submit', async function
 
     // requirements.txt
     const requirements = [
-        "scrapy",
+        "flask",
         "beautifulsoup4",
         "requests",
-        "nltk",
-        "spacy",
-        "gensim",
         "whoosh",
-        "elasticsearch",
-        "flask"
+        "nltk",
+        // Note: Removed unused packages like scrapy, spacy, gensim, elasticsearch
     ].join("\n");
     zip.file("requirements.txt", requirements);
 
-    // Python backend
+    // Python backend (Simplified imports and whoosh setup)
     const app_py = `
+import os
+import requests
 from flask import Flask, request, jsonify, render_template
 from bs4 import BeautifulSoup
-import requests, os
-import nltk
-import spacy
-from gensim import corpora, models, similarities
 from whoosh import index
-from whoosh.fields import Schema, TEXT
+from whoosh.fields import Schema, TEXT, ID
+from whoosh.qparser import QueryParser
+import nltk
 
-nltk.download('punkt')
-nlp = spacy.load('en_core_web_sm')
+try:
+    # Ensure necessary nltk resources are available
+    nltk.data.find('tokenizers/punkt')
+except nltk.downloader.DownloadError:
+    nltk.download('punkt')
 
 app = Flask(__name__)
 
-if not os.path.exists("indexdir"):
-    os.mkdir("indexdir")
-    schema = Schema(title=TEXT(stored=True), content=TEXT)
-    ix = index.create_in("indexdir", schema)
-else:
-    ix = index.open_dir("indexdir")
+# --- Whoosh Index Setup ---
+# A simple index schema with a unique ID for documents
+INDEX_DIR = "indexdir"
+schema = Schema(id=ID(stored=True, unique=True), title=TEXT(stored=True), content=TEXT)
 
-def crawl_and_index(url):
+if not os.path.exists(INDEX_DIR):
+    os.mkdir(INDEX_DIR)
+    ix = index.create_in(INDEX_DIR, schema)
+else:
+    # Open existing index if it exists
     try:
-        r = requests.get(url)
+        ix = index.open_dir(INDEX_DIR)
+    except index.EmptyIndexError:
+        # Recreate if empty/corrupted
+        ix = index.create_in(INDEX_DIR, schema)
+
+
+def crawl_and_index(url, doc_id):
+    """Simple crawler to fetch and index content from a single URL."""
+    try:
+        r = requests.get(url, timeout=5)
+        r.raise_for_status() # Raise an HTTPError for bad responses (4xx or 5xx)
         soup = BeautifulSoup(r.text, 'html.parser')
-        text = soup.get_text()
-        title = soup.title.string if soup.title else "No Title"
+
+        # Extract text, stripping script/style tags
+        for script_or_style in soup(['script', 'style']):
+            script_or_style.decompose()
+        text = soup.get_text(separator=' ', strip=True)
+
+        title = soup.title.string if soup.title else url
+        
         writer = ix.writer()
-        writer.add_document(title=title, content=text)
+        # Use the URL as a simple ID for uniqueness in this example
+        writer.update_document(id=url, title=title, content=text)
         writer.commit()
+        print(f"Successfully indexed: {title} ({url})")
+    except requests.exceptions.RequestException as e:
+        print(f"Crawling error for {url}: {e}")
     except Exception as e:
-        print("Crawling error:", e)
+        print(f"Indexing error for {url}: {e}")
+
+# Example usage (you might replace this with a real list of sites to seed the engine)
+# For the purpose of the build tool, we'll keep this commented out or minimal
+# crawl_and_index("http://example.com", "example_com")
 
 def perform_search(query):
-    from whoosh.qparser import QueryParser
+    """Searches the Whoosh index."""
+    
+    # Check if index is empty before searching
+    if ix.doc_count() == 0:
+        return [{'title': 'INDEX EMPTY', 'url': '#', 'snippet': 'The index has no documents. Please crawl some websites first.'}]
+
     qp = QueryParser("content", schema=ix.schema)
-    q = qp.parse(query)
     results = []
-    with ix.searcher() as searcher:
-        for r in searcher.search(q, limit=10):
-            results.append(r['title'])
+    try:
+        q = qp.parse(query)
+        with ix.searcher() as searcher:
+            # Highlight the 'content' field for a snippet, if possible
+            for r in searcher.search(q, limit=10):
+                # NOTE: Whoosh results don't inherently store the URL in this schema, 
+                # so for a real engine, the URL would need to be stored (e.g., in a 'url' field).
+                # For this example, we'll just return the title.
+                results.append({'title': r.get('title', 'No Title'), 'url': r.get('id', '#'), 'snippet': '...Search snippet...' })
+    except Exception as e:
+        print(f"Search error: {e}")
+        # Fallback if search fails or index is empty
+        if not results:
+             results = [{'title': f"Search Failed: {e}", 'url': '#', 'snippet': "Could not process search query."}]
+    
+    # A simple dummy fallback if no real results are found
     if not results:
-        results = [f"Result {i+1} for '{query}'" for i in range(10)]
+         results = [{'title': f"No results found for '{query}'", 'url': '#', 'snippet': "Try a different query or crawl more sites."}]
+
     return results
 
 @app.route('/')
 def index_page():
-    return render_template('index.html')
+    return render_template('index.html', engine_name='${name}')
 
 @app.route('/search')
 def search():
@@ -125,12 +174,18 @@ def search():
     return jsonify({'results': results})
 
 if __name__=='__main__':
+    # Add a dummy document for initial testing if the index is brand new
+    if ix.doc_count() == 0:
+        crawl_and_index("http://example.com", "http://example.com")
+        
     app.run(debug=True)
 `;
     zip.file("app.py", app_py);
 
-    // Generate HTML after handling logo
-    function addHTML(logoName){
+    // --- Core Logic ---
+    // Function to generate and save the ZIP
+    async function generateZip(logoName) {
+        // 1. Generate HTML
         const html_content = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -139,59 +194,193 @@ if __name__=='__main__':
 <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
-${logoName ? `<div class="logo-container" style="text-align:center;margin-top:50px;">
-<img src="/static/images/${logoName}" alt="Logo" style="max-width:200px;">
-</div>` : ''}
+<div class="main-content">
+${logoName ? `<div class="logo-container">
+<img src="/static/images/${logoName}" alt="${name} Logo" class="engine-logo">
+</div>` : `<h1 class="engine-title">${name}</h1>`}
 <div class="search-container">
-<input type="text" class="search-bar ${shape}" placeholder="Search...">
+<input type="text" id="searchInput" class="search-bar ${shape}" placeholder="Search the web with ${name}...">
 <button onclick="search()">Search</button>
 </div>
 <div id="results"></div>
+</div>
 <script src="/static/js/script.js"></script>
 </body>
-</html>`;
+</html>
+<script>
+`;
         zip.file("templates/index.html", html_content);
-        generateZip();
-    }
 
-    function generateZip(){
+        // 2. Generate CSS
         zip.file("static/css/style.css", `
-body { background-color: ${color}; font-family: ${font}; }
-.search-bar.rectangle { border-radius: 0; }
-.search-bar.rounded { border-radius: 10px; }
-.search-bar.oval { border-radius: 50px; }
-.search-container { display:flex; justify-content:center; margin-top:100px; }
-`);
-        zip.file("static/js/script.js", `
-async function search() {
-    const query = document.querySelector('.search-bar').value;
-    const res = await fetch('/search?q=' + encodeURIComponent(query));
-    const data = await res.json();
-    const resultsDiv = document.getElementById('results');
-    resultsDiv.innerHTML = '';
-    data.results.forEach(item => {
-        const div = document.createElement('div');
-        div.textContent = item;
-        resultsDiv.appendChild(div);
-    });
+body {
+    background-color: ${color}; 
+    font-family: ${font}; 
+    color: #333;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    min-height: 100vh;
+    margin: 0;
+    padding-top: 50px;
+}
+.main-content {
+    width: 90%;
+    max-width: 600px;
+}
+.engine-logo { 
+    display: block;
+    margin: 0 auto 30px auto;
+    max-width: 250px;
+    height: auto;
+}
+.engine-title {
+    text-align: center;
+    color: white;
+    font-size: 2.5em;
+    margin-bottom: 30px;
+}
+.search-container { 
+    display: flex; 
+    justify-content: center; 
+    align-items: stretch;
+    margin-bottom: 40px; 
+}
+.search-bar {
+    padding: 12px 20px;
+    font-size: 16px;
+    border: 1px solid #ccc;
+    flex-grow: 1; /* Take up available space */
+    min-width: 0; /* Important for flexbox */
+}
+.search-container button {
+    padding: 12px 20px;
+    background-color: #3498db;
+    color: white;
+    border: none;
+    cursor: pointer;
+    margin-top: 0;
+    width: auto;
+    border-radius: 0;
+}
+.search-bar.rectangle { border-radius: 4px 0 0 4px; }
+.search-bar.rounded { border-radius: 25px 0 0 25px; }
+.search-bar.oval { border-radius: 50px 0 0 50px; }
+
+/* Apply correct border radius to the button to match the bar */
+.search-bar.rectangle + button { border-radius: 0 4px 4px 0; }
+.search-bar.rounded + button { border-radius: 0 25px 25px 0; }
+.search-bar.oval + button { border-radius: 0 50px 50px 0; }
+
+#results {
+    background: white;
+    padding: 20px;
+    border-radius: 8px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+}
+.result-item {
+    margin-bottom: 20px;
+    border-bottom: 1px solid #eee;
+    padding-bottom: 10px;
+}
+.result-title {
+    font-size: 1.2em;
+    color: #1a0dab;
+    text-decoration: none;
+    font-weight: 600;
+}
+.result-title:hover {
+    text-decoration: underline;
+}
+.result-url {
+    color: #006621;
+    font-size: 0.9em;
+    margin-top: 2px;
+}
+.result-snippet {
+    color: #545454;
+    font-size: 0.9em;
+    margin-top: 4px;
 }
 `);
-        zip.generateAsync({type:"blob"}).then(function(blob){
-            saveAs(blob, name+".zip");
-        });
+        
+        // 3. Generate JavaScript
+        zip.file("static/js/script.js", `
+document.getElementById('searchInput').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') {
+        search();
+    }
+});
+
+async function search() {
+    const query = document.getElementById('searchInput').value.trim();
+    if (!query) {
+        document.getElementById('results').innerHTML = '<div style="padding:10px;text-align:center;">Please enter a search query.</div>';
+        return;
+    }
+    
+    const resultsDiv = document.getElementById('results');
+    resultsDiv.innerHTML = '<div style="padding:10px;text-align:center;">Searching...</div>'; // Loading indicator
+
+    try {
+        const res = await fetch('/search?q=' + encodeURIComponent(query));
+        const data = await res.json();
+        
+        resultsDiv.innerHTML = ''; // Clear loading indicator
+        
+        if (data.results && data.results.length > 0) {
+            data.results.forEach(item => {
+                const div = document.createElement('div');
+                div.className = 'result-item';
+                
+                // Assuming the backend returns an array of objects like:
+                // {title: "...", url: "...", snippet: "..."}
+                
+                div.innerHTML = \`
+                    <a href="\${item.url}" target="_blank" class="result-title">\${item.title}</a>
+                    <div class="result-url">\${item.url}</div>
+                    <p class="result-snippet">\${item.snippet}</p>
+                \`;
+                resultsDiv.appendChild(div);
+            });
+        } else {
+            resultsDiv.innerHTML = '<div style="padding:10px;text-align:center;">No results found.</div>';
+        }
+    } catch(error) {
+        resultsDiv.innerHTML = '<div style="padding:10px;text-align:center;color:red;">Error: Could not connect to search backend. Check if app.py is running.</div>';
+        console.error('Search API error:', error);
+    }
+}
+`);
+        
+        // 4. Generate the ZIP file
+        zip.generateAsync({type:"blob"})
+            .then(function(blob){
+                saveAs(blob, name.replace(/\\s/g, '_') + ".zip"); // Replace spaces with underscores for filename
+            })
+            .catch(function(err){
+                 console.error("ZIP Generation Error:", err);
+                 alert("Could not generate ZIP file.");
+            });
     }
 
-    // If logo is uploaded, read and add to ZIP
+    // --- Logo Handling ---
     if (logoFile){
+        // Read the file asynchronously
         const reader = new FileReader();
         reader.onload = function(evt){
             const base64 = evt.target.result.split(",")[1];
-            imgFolder.file(logoFile.name, base64, {base64:true});
-            addHTML(logoFile.name);
+            // Add file to the image folder as base64 content
+            imgFolder.file(logoFile.name, base64, {base64:true}); 
+            
+            // NOW we call the main generator, passing the logo filename
+            generateZip(logoFile.name); 
         };
+        // This starts the asynchronous read operation
         reader.readAsDataURL(logoFile);
     } else {
-        addHTML(null);
+        // No logo uploaded, proceed directly with the main generator
+        generateZip(null);
     }
 });
 </script>
